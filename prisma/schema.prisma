@@ -44,3 +44,46 @@ model Product {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 }
+
+// ============ Dental Clinic - Appointments ============
+
+model Appointment {
+  id           String   @id @default(cuid())
+  patientName  String
+  phone        String
+  date         String   // YYYY-MM-DD
+  time         String   // HH:MM
+  duration     Int      @default(30) // minutes
+  status       String   @default("confirmed") // confirmed, cancelled, completed
+  notes        String   @default("")
+  source       String   @default("manual") // manual, telegram
+  telegramChatId String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model PendingAppointment {
+  id           String   @id @default(cuid())
+  patientName  String
+  phone        String
+  date         String   // YYYY-MM-DD
+  time         String   // HH:MM
+  duration     Int      @default(30)
+  notes        String   @default("")
+  status       String   @default("pending") // pending, accepted, rejected
+  rejectReason String   @default("")
+  telegramChatId String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model AvailableSlot {
+  id        String   @id @default(cuid())
+  dayOfWeek Int      // 0=Sunday, 1=Monday, ..., 6=Saturday
+  startTime String   // HH:MM
+  endTime   String   // HH:MM
+  slotDuration Int   @default(30) // minutes per slot
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}

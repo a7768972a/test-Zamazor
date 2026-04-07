@@ -47,5 +47,23 @@ test
 prompt
 
 server.log
+
 # Skills directory
 /skills/
+
+# Database files (users should run prisma db push to create)
+db/*.db
+db/*.db-journal
+
+# Internal scripts (deployment/infrastructure)
+.zscripts/
+
+# Upload & download directories
+upload/
+download/
+
+# Development logs
+worklog.md
+
+# Examples (for reference only)
+/examples/
