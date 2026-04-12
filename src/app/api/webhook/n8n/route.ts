@@ -2,130 +2,156 @@ import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 
 // POST /api/webhook/n8n
-// Receives booking requests from n8n - this is the URL the user configured in n8n
-// It's flexible and accepts various field formats
+// Receives booking requests from n8n
+// Supports BOTH formats:
+//   1. JSON Object: { "patientName": "...", "phone": "...", "date": "...", "time": "..." }
+//   2. Array of strings (n8n HTTP Request body fields): ["Name :أحمد", "Phone Number :099", "Date :2025-07-25", "Time :10:00", "Issue :كشف"]
 export async function POST(request: Request) {
-  let body: Record<string, unknown> = {};
+  let rawBody: unknown = {};
 
   try {
-    body = await request.json();
+    rawBody = await request.json();
 
-    // Log the raw incoming request for debugging
-    console.log('📩 n8n webhook received:', JSON.stringify(body, null, 2));
+    // Log the raw incoming request
+    console.log('📩 n8n webhook received:', JSON.stringify(rawBody, null, 2));
 
-    // n8n might send data in different formats, let's be flexible:
-    // Try multiple field name variations
-    const patientName =
-      (body.patientName as string) ||
-      (body.patient_name as string) ||
-      (body.name as string) ||
-      (body.userName as string) ||
-      (body.fullname as string) ||
-      '';
+    // ============================================================
+    // PARSE: Support multiple formats
+    // ============================================================
+    let patientName = '';
+    let phone = '';
+    let date = '';
+    let time = '';
+    let notes = '';
+    let telegramChatId: string | null = null;
 
-    const phone =
-      (body.phone as string) ||
-      (body.phoneNumber as string) ||
-      (body.phone_number as string) ||
-      (body.mobile as string) ||
-      '';
+    if (Array.isArray(rawBody)) {
+      // Format: ["Name :أحمد", "Phone Number :099", "Date :2025-07-25", "Time :10:00", "Issue :كشف"]
+      for (const item of rawBody) {
+        const str = String(item).trim();
 
-    const date =
-      (body.date as string) ||
-      (body.appointmentDate as string) ||
-      (body.appointment_date as string) ||
-      (body.bookingDate as string) ||
-      '';
+        // Split on first ":" only (value might contain colons)
+        const colonIdx = str.indexOf(':');
+        if (colonIdx === -1) continue;
 
-    const time =
-      (body.time as string) ||
-      (body.appointmentTime as string) ||
-      (body.appointment_time as string) ||
-      (body.bookingTime as string) ||
-      (body.slot as string) ||
-      '';
+        const key = str.slice(0, colonIdx).trim().toLowerCase();
+        const value = str.slice(colonIdx + 1).trim();
 
-    const duration =
-      (body.duration as number) ||
-      (body.slotDuration as number) ||
-      30;
+        if (key.includes('name') || key.includes('اسم') || key === 'الاسم') {
+          patientName = value;
+        } else if (key.includes('phone') || key.includes('mobile') || key.includes('رقم') || key.includes('هاتف')) {
+          phone = value;
+        } else if (key.includes('date') || key.includes('تاريخ') || key === 'التاريخ') {
+          date = value;
+        } else if (key.includes('time') || key.includes('وقت') || key === 'الوقت') {
+          time = value;
+        } else if (key.includes('issue') || key.includes('note') || key.includes('reason') || key.includes('ملاحظ') || key.includes('وصف')) {
+          notes = value;
+        } else if (key.includes('chat') || key.includes('telegram')) {
+          telegramChatId = value;
+        }
+      }
 
-    const notes =
-      (body.notes as string) ||
-      (body.note as string) ||
-      (body.description as string) ||
-      (body.reason as string) ||
-      '';
+      console.log('📦 Parsed from array:', { patientName, phone, date, time, notes });
 
-    const telegramChatId =
-      (body.telegramChatId as string) ||
-      (body.chat_id as string) ||
-      (body.chatId as string) ||
-      null;
+    } else if (typeof rawBody === 'object' && rawBody !== null) {
+      // Format: { "patientName": "...", "phone": "...", ... }
+      const body = rawBody as Record<string, unknown>;
 
-    // Validate required fields
-    if (!patientName || !phone || !date || !time) {
-      const errorMsg = `البيانات غير مكتملة. المطلوب: patientName, phone, date, time. الواصل: ${JSON.stringify({ patientName, phone, date, time })}`;
-      console.error('❌ n8n webhook validation failed:', errorMsg);
+      patientName =
+        String(body.patientName || '') ||
+        String(body.patient_name || '') ||
+        String(body.name || '') ||
+        String(body.userName || '') ||
+        String(body.fullname || '');
 
-      await saveLog('n8n', 'booking_request', body, { error: errorMsg }, 'error');
+      phone =
+        String(body.phone || '') ||
+        String(body.phoneNumber || '') ||
+        String(body.phone_number || '') ||
+        String(body.mobile || '');
 
-      return NextResponse.json(
-        {
-          success: false,
-          error: errorMsg,
-          receivedFields: Object.keys(body),
-          hint: 'تأكد أن البيانات تحتوي على: patientName, phone, date, time',
-        },
-        { status: 400 }
-      );
+      date =
+        String(body.date || '') ||
+        String(body.appointmentDate || '') ||
+        String(body.appointment_date || '') ||
+        String(body.bookingDate || '');
+
+      time =
+        String(body.time || '') ||
+        String(body.appointmentTime || '') ||
+        String(body.appointment_time || '') ||
+        String(body.slot || '');
+
+      notes =
+        String(body.notes || '') ||
+        String(body.note || '') ||
+        String(body.description || '') ||
+        String(body.reason || '') ||
+        String(body.issue || '');
+
+      telegramChatId =
+        String(body.telegramChatId || body.chat_id || body.chatId || '') || null;
     }
 
-    // Check if the slot is still available
+    // ============================================================
+    // VALIDATE
+    // ============================================================
+    if (!patientName || !phone || !date || !time) {
+      const errorMsg = 'البيانات غير مكتملة';
+      const details = { patientName: patientName || '(فارغ)', phone: phone ? '✓' : '(فارغ)', date: date ? '✓' : '(فارغ)', time: time ? '✓' : '(فارغ)' };
+      console.error('❌ n8n webhook validation failed:', details);
+
+      await saveLog('n8n', 'booking_request', rawBody, { error: errorMsg, details }, 'error');
+
+      return NextResponse.json({
+        success: false,
+        error: errorMsg,
+        parsed: details,
+        receivedRaw: JSON.stringify(rawBody),
+      }, { status: 400 });
+    }
+
+    // ============================================================
+    // CHECK AVAILABILITY
+    // ============================================================
     const existingAppointment = await db.appointment.findFirst({
       where: { date, time, status: 'confirmed' },
     });
 
     if (existingAppointment) {
-      const errorResp = {
-        success: false,
-        error: 'هذا الموعد محجوز مسبقاً',
-        availableSlots: await getAvailableSlots(date),
-      };
-      await saveLog('n8n', 'booking_request', body, errorResp, 'error');
+      const errorResp = { success: false, error: 'هذا الموعد محجوز مسبقاً' };
+      await saveLog('n8n', 'booking_request', rawBody, errorResp, 'error');
       return NextResponse.json(errorResp, { status: 409 });
     }
 
-    // Check for pending appointment at same slot
     const existingPending = await db.pendingAppointment.findFirst({
       where: { date, time, status: 'pending' },
     });
 
     if (existingPending) {
-      const errorResp = {
-        success: false,
-        error: 'هذا الموعد قيد الانتظار مسبقاً',
-        availableSlots: await getAvailableSlots(date),
-      };
-      await saveLog('n8n', 'booking_request', body, errorResp, 'error');
+      const errorResp = { success: false, error: 'هذا الموعد قيد الانتظار مسبقاً' };
+      await saveLog('n8n', 'booking_request', rawBody, errorResp, 'error');
       return NextResponse.json(errorResp, { status: 409 });
     }
 
-    // Create pending appointment
+    // ============================================================
+    // CREATE PENDING APPOINTMENT
+    // ============================================================
     const pending = await db.pendingAppointment.create({
       data: {
         patientName,
         phone,
         date,
         time,
-        duration,
+        duration: 30,
         notes,
         telegramChatId,
         status: 'pending',
       },
     });
 
-    console.log(`✅ Pending appointment created from n8n: ${pending.id} - ${patientName} - ${date} ${time}`);
+    console.log(`✅ Booking created: ${pending.id} | ${patientName} | ${date} ${time}`);
 
     const successResp = {
       success: true,
@@ -134,7 +160,7 @@ export async function POST(request: Request) {
       status: 'pending',
     };
 
-    await saveLog('n8n', 'booking_request', body, successResp, 'success', pending.id);
+    await saveLog('n8n', 'booking_request', rawBody, successResp, 'success', pending.id);
 
     return NextResponse.json(successResp);
   } catch (error) {
@@ -146,14 +172,13 @@ export async function POST(request: Request) {
       details: String(error),
     };
 
-    await saveLog('n8n', 'booking_request', body, errorResp, 'error');
+    await saveLog('n8n', 'booking_request', rawBody, errorResp, 'error');
 
     return NextResponse.json(errorResp, { status: 500 });
   }
 }
 
 // GET /api/webhook/n8n
-// Health check endpoint
 export async function GET() {
   try {
     const pendingCount = await db.pendingAppointment.count({ where: { status: 'pending' } });
@@ -164,7 +189,10 @@ export async function GET() {
       message: 'نقطة نهاية n8n تعمل بنجاح ✅',
       pendingBookingsCount: pendingCount,
       totalN8nCalls: totalLogs,
-      hint: 'أرسل POST request مع: patientName, phone, date, time',
+      supportedFormats: [
+        'JSON Object: { "patientName": "...", "phone": "...", "date": "...", "time": "..." }',
+        'Array: ["Name :أحمد", "Phone Number :099", "Date :2025-07-25", "Time :10:00"]',
+      ],
     });
   } catch (error) {
     return NextResponse.json({ status: 'error', error: String(error) }, { status: 500 });
@@ -174,7 +202,7 @@ export async function GET() {
 async function saveLog(
   source: string,
   action: string,
-  payload: Record<string, unknown>,
+  payload: unknown,
   response: Record<string, unknown>,
   status: string,
   bookingId?: string
