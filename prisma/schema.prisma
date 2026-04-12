@@ -77,6 +77,17 @@ model PendingAppointment {
   updatedAt    DateTime @updatedAt
 }
 
+model WebhookLog {
+  id        String   @id @default(cuid())
+  source    String   // telegram, test, manual
+  action    String   // booking_request, accept, reject
+  payload   String   // JSON string of request body
+  response  String   // JSON string of response
+  status    String   @default("success") // success, error
+  bookingId String?  // related pending appointment id
+  createdAt DateTime @default(now())
+}
+
 model AvailableSlot {
   id        String   @id @default(cuid())
   dayOfWeek Int      // 0=Sunday, 1=Monday, ..., 6=Saturday

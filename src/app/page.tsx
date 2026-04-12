@@ -19,6 +19,9 @@ import {
   ChevronUp,
   Loader2,
   ExternalLink,
+  Activity,
+  Zap,
+  Eye,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -71,6 +74,17 @@ interface SlotConfig {
   endTime: string;
   slotDuration: number;
   isActive: boolean;
+}
+
+interface WebhookLogEntry {
+  id: string;
+  source: string;
+  action: string;
+  payload: string;
+  response: string;
+  status: string;
+  bookingId: string | null;
+  createdAt: string;
 }
 
 // n8n guide strings (defined as constants to avoid JSX parsing issues)
@@ -172,6 +186,9 @@ export default function Home() {
 function PendingBookingsTab() {
   const [bookings, setBookings] = useState<PendingBooking[]>([]);
   const [loading, setLoading] = useState(true);
+  const [webhookLogs, setWebhookLogs] = useState<WebhookLogEntry[]>([]);
+  const [testing, setTesting] = useState(false);
+  const [showLogs, setShowLogs] = useState(false);
   const [rejectDialog, setRejectDialog] = useState<{ open: boolean; booking: PendingBooking | null; reason: string }>({
     open: false,
     booking: null,
@@ -191,11 +208,25 @@ function PendingBookingsTab() {
     }
   }, []);
 
+  const fetchLogs = useCallback(async () => {
+    try {
+      const res = await fetch('/api/webhook/log');
+      const data = await res.json();
+      setWebhookLogs(data.logs || []);
+    } catch {
+      // silent
+    }
+  }, []);
+
   useEffect(() => {
     fetchPending();
-    const interval = setInterval(fetchPending, 30000); // refresh every 30s
+    fetchLogs();
+    const interval = setInterval(() => {
+      fetchPending();
+      fetchLogs();
+    }, 15000); // refresh every 15s
     return () => clearInterval(interval);
-  }, [fetchPending]);
+  }, [fetchPending, fetchLogs]);
 
   const handleAccept = async (booking: PendingBooking) => {
     try {
@@ -232,6 +263,7 @@ function PendingBookingsTab() {
         toast.success(`تم رفض موعد ${rejectDialog.booking.patientName}`);
         setRejectDialog({ open: false, booking: null, reason: '' });
         fetchPending();
+        fetchLogs();
       } else {
         toast.error(data.error || 'حدث خطأ');
       }
@@ -240,10 +272,33 @@ function PendingBookingsTab() {
     }
   };
 
+  const handleTestBooking = async () => {
+    try {
+      setTesting(true);
+      const res = await fetch('/api/webhook/log', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'test-booking' }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        toast.success('✅ تم إرسال حجز تجريبي بنجاح! تحقق في الحجوزات المعلقة');
+        fetchPending();
+        fetchLogs();
+      } else {
+        toast.error(data.error || 'فشل الاختبار');
+      }
+    } catch {
+      toast.error('خطأ في الاتصال');
+    } finally {
+      setTesting(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
-      {/* Header */}
-      <div className="flex items-center justify-between">
+      {/* Header + Actions */}
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="bg-amber-100 p-2 rounded-lg">
             <AlertTriangle className="w-5 h-5 text-amber-600" />
@@ -253,11 +308,106 @@ function PendingBookingsTab() {
             <p className="text-sm text-slate-500">حجوزات من Telegram تنتظر موافقتك</p>
           </div>
         </div>
-        <Button variant="outline" size="sm" onClick={fetchPending} disabled={loading}>
-          <RefreshCw className={`w-4 h-4 ml-1 ${loading ? 'animate-spin' : ''}`} />
-          تحديث
-        </Button>
+        <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleTestBooking}
+            disabled={testing}
+            className="border-blue-300 text-blue-700 hover:bg-blue-50"
+          >
+            {testing ? <Loader2 className="w-4 h-4 ml-1 animate-spin" /> : <Zap className="w-4 h-4 ml-1" />}
+            اختبار Webhook
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => { setShowLogs(!showLogs); fetchLogs(); }}
+            className="border-purple-300 text-purple-700 hover:bg-purple-50"
+          >
+            <Activity className="w-4 h-4 ml-1" />
+            سجل العمليات ({webhookLogs.length})
+          </Button>
+          <Button variant="outline" size="sm" onClick={fetchPending} disabled={loading}>
+            <RefreshCw className={`w-4 h-4 ml-1 ${loading ? 'animate-spin' : ''}`} />
+            تحديث
+          </Button>
+        </div>
       </div>
+
+      {/* Webhook Logs Panel */}
+      {showLogs && (
+        <Card className="border-purple-200 bg-purple-50/30">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-sm font-medium flex items-center gap-2">
+              <Activity className="w-4 h-4 text-purple-600" />
+              سجل عمليات Webhook (آخر {webhookLogs.length} طلب)
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="p-4 pt-0">
+            {webhookLogs.length === 0 ? (
+              <p className="text-sm text-slate-500 text-center py-4">
+                لم يتم استلام أي طلب بعد. اضغط &quot;اختبار Webhook&quot; أو أرسل حجز من n8n.
+              </p>
+            ) : (
+              <div className="max-h-80 overflow-y-auto space-y-2">
+                {webhookLogs.map((log) => {
+                  let payloadData: Record<string, string> = {};
+                  let responseData: Record<string, string> = {};
+                  try { payloadData = JSON.parse(log.payload); } catch { /* ignore */ }
+                  try { responseData = JSON.parse(log.response); } catch { /* ignore */ }
+
+                  return (
+                    <div key={log.id} className={`p-3 rounded-lg border text-xs ${
+                      log.status === 'success' ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'
+                    }`}>
+                      <div className="flex items-center justify-between mb-1">
+                        <div className="flex items-center gap-2">
+                          {log.status === 'success' ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5 text-red-600" />
+                          )}
+                          <Badge variant="outline" className="text-[10px] h-5">
+                            {log.source}
+                          </Badge>
+                          <span className="text-slate-500">{getRelativeTime(log.createdAt)}</span>
+                        </div>
+                        {log.bookingId && (
+                          <span className="text-[10px] text-slate-400 font-mono" dir="ltr">
+                            ID: {log.bookingId.slice(0, 8)}...
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
+                        <div>
+                          <span className="text-slate-500 font-medium">الطلب:</span>
+                          <div className="bg-white p-1.5 rounded mt-0.5 font-mono" dir="ltr">
+                            {payloadData.patientName && <span>👤 {payloadData.patientName} | </span>}
+                            {payloadData.date && <span>📅 {payloadData.date} | </span>}
+                            {payloadData.time && <span>🕐 {payloadData.time} | </span>}
+                            {payloadData.phone && <span>📞 {payloadData.phone}</span>}
+                          </div>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 font-medium">الرد:</span>
+                          <div className="bg-white p-1.5 rounded mt-0.5">
+                            {responseData.success ? (
+                              <span className="text-emerald-700">✅ {responseData.message}</span>
+                            ) : (
+                              <span className="text-red-700">❌ {responseData.error}</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Empty State */}
       {bookings.length === 0 && !loading && (
@@ -265,9 +415,19 @@ function PendingBookingsTab() {
           <CardContent className="py-16 text-center">
             <CheckCircle2 className="w-16 h-16 text-emerald-300 mx-auto mb-4" />
             <h3 className="text-lg font-semibold text-slate-600 mb-2">لا توجد حجوزات معلقة</h3>
-            <p className="text-sm text-slate-400">
+            <p className="text-sm text-slate-400 mb-4">
               جميع الحجوزات تم معالجتها. الحجوزات الجديدة من Telegram ستظهر هنا تلقائياً.
             </p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleTestBooking}
+              disabled={testing}
+              className="border-blue-300 text-blue-700"
+            >
+              {testing ? <Loader2 className="w-4 h-4 ml-1 animate-spin" /> : <Zap className="w-4 h-4 ml-1" />}
+              إرسال حجز تجريبي للاختبار
+            </Button>
           </CardContent>
         </Card>
       )}

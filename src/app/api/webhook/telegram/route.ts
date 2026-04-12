@@ -4,75 +4,122 @@ import { db } from '@/lib/db';
 // POST /api/webhook/telegram
 // Receives booking requests from n8n (when AI Agent confirms a booking)
 export async function POST(request: Request) {
-  try {
-    const body = await request.json();
+  let body: Record<string, unknown> = {};
+  let logId = '';
 
-    const { patientName, phone, date, time, duration, notes, telegramChatId } = body;
+  try {
+    body = await request.json();
+    const { patientName, phone, date, time, duration, notes, telegramChatId } = body as Record<string, unknown>;
+
+    console.log('📩 Webhook received:', JSON.stringify(body, null, 2));
 
     // Validate required fields
     if (!patientName || !phone || !date || !time) {
-      return NextResponse.json(
-        { error: 'البيانات غير مكتملة. مطلوب: patientName, phone, date, time' },
-        { status: 400 }
-      );
+      const errorResp = { error: 'البيانات غير مكتملة. مطلوب: patientName, phone, date, time', received: { patientName, phone, date, time } };
+      await saveLog('telegram', 'booking_request', body, errorResp, 'error');
+      return NextResponse.json(errorResp, { status: 400 });
     }
 
     // Check if the slot is still available
     const existingAppointment = await db.appointment.findFirst({
-      where: { date, time, status: 'confirmed' },
+      where: { date: date as string, time: time as string, status: 'confirmed' },
     });
 
     if (existingAppointment) {
-      return NextResponse.json(
-        {
-          error: 'هذا الموعد محجوز مسبقاً',
-          availableSlots: await getAvailableSlots(date),
-        },
-        { status: 409 }
-      );
+      const errorResp = { error: 'هذا الموعد محجوز مسبقاً', availableSlots: await getAvailableSlots(date as string) };
+      await saveLog('telegram', 'booking_request', body, errorResp, 'error');
+      return NextResponse.json(errorResp, { status: 409 });
     }
 
     // Check for pending appointment at same slot
     const existingPending = await db.pendingAppointment.findFirst({
-      where: { date, time, status: 'pending' },
+      where: { date: date as string, time: time as string, status: 'pending' },
     });
 
     if (existingPending) {
-      return NextResponse.json(
-        {
-          error: 'هذا الموعد قيد الانتظار مسبقاً',
-          availableSlots: await getAvailableSlots(date),
-        },
-        { status: 409 }
-      );
+      const errorResp = { error: 'هذا الموعد قيد الانتظار مسبقاً', availableSlots: await getAvailableSlots(date as string) };
+      await saveLog('telegram', 'booking_request', body, errorResp, 'error');
+      return NextResponse.json(errorResp, { status: 409 });
     }
 
     // Create pending appointment (waiting for doctor approval)
     const pending = await db.pendingAppointment.create({
       data: {
-        patientName,
-        phone,
-        date,
-        time,
-        duration: duration || 30,
-        notes: notes || '',
-        telegramChatId: telegramChatId || null,
+        patientName: patientName as string,
+        phone: phone as string,
+        date: date as string,
+        time: time as string,
+        duration: (duration as number) || 30,
+        notes: (notes as string) || '',
+        telegramChatId: (telegramChatId as string) || null,
         status: 'pending',
       },
     });
 
-    return NextResponse.json({
+    console.log('✅ Pending appointment created:', pending.id);
+
+    const successResp = {
       success: true,
       message: 'تم استلام طلب الحجز بنجاح. في انتظار تأكيد الطبيب.',
       bookingId: pending.id,
       status: 'pending',
+    };
+
+    await saveLog('telegram', 'booking_request', body, successResp, 'success', pending.id);
+
+    return NextResponse.json(successResp);
+  } catch (error) {
+    console.error('❌ Error in telegram webhook:', error);
+    const errorResp = { error: 'حدث خطأ أثناء معالجة الحجز', details: String(error) };
+    await saveLog('telegram', 'booking_request', body, errorResp, 'error');
+    return NextResponse.json(errorResp, { status: 500 });
+  }
+}
+
+// GET /api/webhook/telegram
+// Test endpoint - returns info about the webhook
+export async function GET() {
+  try {
+    const pendingCount = await db.pendingAppointment.count({ where: { status: 'pending' } });
+    const totalLogs = await db.webhookLog.count();
+    const recentLogs = await db.webhookLog.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 10,
+    });
+
+    return NextResponse.json({
+      status: 'webhook_active',
+      message: 'نقطة نهاية الويبهوك تعمل بنجاح ✅',
+      pendingBookingsCount: pendingCount,
+      totalWebhookCalls: totalLogs,
+      recentLogs,
     });
   } catch (error) {
-    console.error('Error in telegram webhook:', error);
-    return NextResponse.json(
-      { error: 'حدث خطأ أثناء معالجة الحجز' },
-      { status: 500 }
-    );
+    return NextResponse.json({ status: 'error', error: String(error) }, { status: 500 });
+  }
+}
+
+async function saveLog(
+  source: string,
+  action: string,
+  payload: Record<string, unknown>,
+  response: Record<string, unknown>,
+  status: string,
+  bookingId?: string
+) {
+  try {
+    await db.webhookLog.create({
+      data: {
+        source,
+        action,
+        payload: JSON.stringify(payload),
+        response: JSON.stringify(response),
+        status,
+        bookingId: bookingId || null,
+      },
+    });
+  } catch (logError) {
+    console.error('Failed to save webhook log:', logError);
   }
 }
 
